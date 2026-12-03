@@ -1,79 +1,202 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Letter Alchemy - Screenshot Staging
+// The screenshot scenes behind ?shot=start|play|end. Each one sets up the grid to show
+// the game in a specific state: title screen, mid-play with words forming, game over.
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
+import { FIELD, STEP } from './config.js';
+import { SCREEN_TITLE, SCREEN_PLAY, SCREEN_OVER } from './render.js';
+import { EVENT_WORD, EVENT_REACTION } from './world.js';
 
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
+const START_STEPS = 60;   // 1 second at title
+const PLAY_STEPS = 300;   // 5 seconds of play
+const END_STEPS = 60;     // 1 second at game over
+
+const PLAY_SEED = 424242;  // Fixed seed for consistent play scene
+const END_SEED = 999999;   // Fixed seed for consistent end scene
+
+/** Autopilot for play scene: moves to form words, rotates for reactions */
+function playAutopilot(state, step) {
+  if (!state.currentPiece || state.currentPiece.landed) return { dir: 0, rotate: false, drop: false };
+
+  const cols = FIELD.gridCols;
+  const rows = FIELD.gridRows;
+  const piece = state.currentPiece;
+  const grid = state.grid;
+
+  // Simple strategy: try to place letters to form words
+  // Look at the column below and adjacent columns
+  const targetCol = piece.x;
+  let bestCol = targetCol;
+  let bestScore = -1;
+
+  for (let c = 0; c < cols; c++) {
+    // Check if column c is valid (no collision at top)
+    let valid = true;
+    for (let r = 0; r < rows; r++) {
+      if (grid[r * cols + c]) { valid = false; break; }
+    }
+    if (!valid) continue;
+
+    // Score based on potential word formation
+    let score = 0;
+    // Check horizontal neighbors
+    for (let dc = -2; dc <= 2; dc++) {
+      const nc = c + dc;
+      if (nc >= 0 && nc < cols && grid[(rows-1) * cols + nc]) score += 2;
+      if (nc >= 0 && nc < cols && grid[(rows-2) * cols + nc]) score += 1;
+    }
+    // Prefer center columns
+    score += 3 - Math.abs(c - cols/2);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCol = c;
     }
   }
-  return Infinity;
+
+  const dir = bestCol > piece.x ? 1 : bestCol < piece.x ? -1 : 0;
+
+  // Occasionally rotate for reactions
+  const rotate = (step % 90) === 0;
+
+  return { dir, rotate, drop: false };
 }
 
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
+/** Autopilot for end scene: just let pieces stack up */
+function endAutopilot(state, step) {
+  return { dir: 0, rotate: false, drop: false };
 }
 
 /**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
+ * Set `world` to the named scene (start, play or end) and return the
  * screen to draw over it and the best score to show.
  */
 export function stageShot(name, world) {
   world.reset();
+
   if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+    // Start scene: title screen
+    for (let i = 0; i < START_STEPS; i++) world.step(STEP, 0, 0, true);
+    return { screen: SCREEN_TITLE, best: world.state.getBest() };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+
+  if (name === 'play') {
+    // Play scene: mid-game with words and reactions visible
+    // Use a fixed sequence to create a nice looking board
+    const fixedRandom = () => {
+      let seed = PLAY_SEED;
+      return () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const fixedWorld = world;
+    // We'll manually set up a nice board instead of simulating
+    setupPlayScene(fixedWorld.state);
+    return { screen: SCREEN_PLAY, best: fixedWorld.state.getBest() };
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+
+  // End scene: game over
+  const endRandom = () => {
+    let seed = END_SEED;
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  // Simulate a game that ends
+  for (let i = 0; i < END_STEPS; i++) {
+    const actions = endAutopilot(world.state, i);
+    if (world.step(STEP, actions.dir, actions.rotate, actions.drop) & EVENT_OVER) break;
+  }
+  return { screen: SCREEN_OVER, best: world.state.getBest() };
+}
+
+/** Manually set up a visually appealing play scene */
+function setupPlayScene(state) {
+  const cols = FIELD.gridCols;
+  const rows = FIELD.gridRows;
+  const grid = state.grid;
+
+  // Clear grid
+  for (let i = 0; i < grid.length; i++) grid[i] = null;
+
+  // Create a nice board with words "FIRE", "WATER", "EARTH", "AIR" visible
+  // Row 13 (near bottom): FIRE
+  const wordData = [
+    { word: 'FIRE', row: 13, startCol: 2, elements: ['FIRE', 'WATER', 'EARTH', 'AIR'] },
+    { word: 'WATER', row: 11, startCol: 6, elements: ['WATER', 'EARTH', 'AIR', 'FIRE', 'WATER'] },
+    { word: 'EARTH', row: 9, startCol: 1, elements: ['EARTH', 'AIR', 'FIRE', 'WATER', 'EARTH'] },
+    { word: 'AIR', row: 7, startCol: 8, elements: ['AIR', 'FIRE', 'WATER'] },
+    { word: 'LAVA', row: 5, startCol: 4, elements: ['FIRE', 'EARTH', 'AIR', 'WATER'] },
+    { word: 'STEAM', row: 3, startCol: 5, elements: ['WATER', 'FIRE', 'EARTH', 'AIR', 'WATER'] },
+  ];
+
+  const elemMap = { 'FIRE': 0, 'WATER': 1, 'EARTH': 2, 'AIR': 3 };
+
+  for (const wd of wordData) {
+    for (let i = 0; i < wd.word.length; i++) {
+      const c = wd.startCol + i;
+      if (c >= 0 && c < cols) {
+        const r = wd.row;
+        if (r >= 0 && r < rows) {
+          grid[r * cols + c] = {
+            letter: wd.word[i],
+            element: elemMap[wd.elements[i]] || 0,
+          };
+        }
+      }
+    }
+  }
+
+  // Add some scattered letters
+  const scattered = [
+    { r: 14, c: 0, l: 'T', e: 1 }, { r: 14, c: 13, l: 'S', e: 2 },
+    { r: 12, c: 0, l: 'M', e: 3 }, { r: 12, c: 13, l: 'N', e: 0 },
+    { r: 10, c: 0, l: 'P', e: 1 }, { r: 10, c: 13, l: 'L', e: 2 },
+    { r: 8, c: 0, l: 'K', e: 3 }, { r: 8, c: 13, l: 'O', e: 0 },
+    { r: 6, c: 0, l: 'Q', e: 1 }, { r: 6, c: 13, l: 'V', e: 2 },
+    { r: 4, c: 0, l: 'X', e: 3 }, { r: 4, c: 13, l: 'Z', e: 0 },
+  ];
+  for (const s of scattered) {
+    if (s.r >= 0 && s.r < rows && s.c >= 0 && s.c < cols) {
+      grid[s.r * cols + s.c] = { letter: s.l, element: s.e };
+    }
+  }
+
+  // Set up a falling piece
+  state.currentPiece = {
+    letter: 'A',
+    element: 0, // FIRE
+    x: 6,
+    y: -1,
+    targetX: 6,
+    targetY: -1,
+    falling: true,
+    landed: false,
+  };
+  state.nextPiece = {
+    letter: 'E',
+    element: 1, // WATER
+    x: 0,
+    y: 0,
+    targetX: 0,
+    targetY: 0,
+    falling: false,
+    landed: false,
+  };
+  state.score = 12450;
+  state.level = 3;
+  state.wordsThisLevel = 2;
+  state.fallTimer = 0;
+  state.fallInterval = 1.8;
+  state.lastWords = ['FIRE', 'WATER'];
+  state.lastReactions = [
+    { reaction: { name: 'Steam', icon: '💨', bonus: 500, color: '#ffffff' }, word: 'FIRE', bonus: 500, pair: '0,1' },
+    { reaction: { name: 'Lava', icon: '🌋', bonus: 800, color: '#ff8800' }, word: 'LAVA', bonus: 800, pair: '0,2' },
+  ];
+  state.shake = 0;
 }

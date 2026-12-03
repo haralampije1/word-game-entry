@@ -3,17 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Block Dodger</title>
+<title>Letter Alchemy</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0d14; font-family: 'Segoe UI', system-ui, sans-serif; }
   #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
+  #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .panel { pointer-events: auto; position: absolute; background: rgba(13,13,20,0.95); border: 1px solid #3a3a5c; border-radius: 12px; padding: 16px 20px; color: #e8e8f0; font-size: 14px; line-height: 1.5; box-shadow: 0 8px 32px rgba(0,0,0,0.5); backdrop-filter: blur(8px); }
+  #howto { top: 20px; left: 20px; right: 20px; max-width: 420px; display: none; }
+  #howto.visible { display: block; }
+  #howto h2 { margin: 0 0 12px; font-size: 18px; color: #ffd700; text-shadow: 0 0 8px rgba(255,215,0,0.5); }
+  #howto .rule { margin: 8px 0; padding-left: 20px; position: relative; }
+  #howto .rule::before { content: '▸'; position: absolute; left: 0; color: #88aaff; }
+  #score { top: 20px; right: 20px; min-width: 160px; text-align: right; }
+  #score .label { font-size: 11px; color: #8899bb; text-transform: uppercase; letter-spacing: 1px; }
+  #score .value { font-size: 28px; font-weight: 700; color: #ffd700; text-shadow: 0 0 12px rgba(255,215,0,0.6); font-variant-numeric: tabular-nums; }
+  #level { bottom: 20px; left: 20px; min-width: 140px; }
+  #level .label { font-size: 11px; color: #8899bb; text-transform: uppercase; letter-spacing: 1px; }
+  #level .value { font-size: 22px; font-weight: 700; color: #88ccff; text-shadow: 0 0 10px rgba(136,204,255,0.5); }
+  #next { bottom: 20px; right: 20px; min-width: 180px; text-align: right; }
+  #next .label { font-size: 11px; color: #8899bb; text-transform: uppercase; letter-spacing: 1px; }
+  #next .letters { font-size: 20px; font-weight: 600; letter-spacing: 4px; font-family: 'Courier New', monospace; }
+  #next .letters span { display: inline-block; width: 28px; text-align: center; border-radius: 6px; padding: 2px 0; margin: 0 1px; }
+  #start { inset: 0; margin: auto; width: 380px; height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: auto; }
+  #start.visible { display: flex; }
+  #start h1 { margin: 0 0 8px; font-size: 42px; font-weight: 800; background: linear-gradient(135deg, #ffd700, #ff8c00, #ff4444, #8844ff, #4488ff, #44ff88); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; text-shadow: 0 0 30px rgba(255,215,0,0.3); animation: shimmer 3s ease-in-out infinite; background-size: 200% 200%; }
+  @keyframes shimmer { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+  #start .subtitle { margin: 0 0 24px; font-size: 16px; color: #aaaacc; }
+  #start button { padding: 14px 48px; font-size: 18px; font-weight: 700; color: #0d0d14; background: linear-gradient(135deg, #ffd700, #ffaa00); border: none; border-radius: 8px; cursor: pointer; transition: transform 0.15s, box-shadow 0.15s; box-shadow: 0 4px 20px rgba(255,215,0,0.4); }
+  #start button:hover { transform: scale(1.03); box-shadow: 0 6px 28px rgba(255,215,0,0.6); }
+  #start button:active { transform: scale(0.98); }
+  #gameover { inset: 0; margin: auto; width: 380px; height: 260px; display: none; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: auto; }
+  #gameover.visible { display: flex; }
+  #gameover h2 { margin: 0 0 12px; font-size: 32px; color: #ff6666; text-shadow: 0 0 16px rgba(255,102,102,0.5); }
+  #gameover .final-score { margin: 8px 0; font-size: 20px; color: #e8e8f0; }
+  #gameover .final-score span { color: #ffd700; font-weight: 700; }
+  #gameover .best { margin: 4px 0 20px; font-size: 14px; color: #88aaff; }
+  #gameover button { padding: 12px 40px; font-size: 16px; font-weight: 700; color: #0d0d14; background: linear-gradient(135deg, #ffd700, #ffaa00); border: none; border-radius: 8px; cursor: pointer; transition: transform 0.15s, box-shadow 0.15s; box-shadow: 0 4px 20px rgba(255,215,0,0.4); }
+  #gameover button:hover { transform: scale(1.03); box-shadow: 0 6px 28px rgba(255,215,0,0.6); }
+  #reactions { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; pointer-events: none; z-index: 5; }
+  .reaction-pop { animation: popUp 1.2s ease-out forwards; pointer-events: none; }
+  @keyframes popUp { 0% { opacity: 0; transform: translateY(20px) scale(0.8); } 20% { opacity: 1; transform: translateY(0) scale(1.1); } 100% { opacity: 0; transform: translateY(-40px) scale(1); } }
+  .reaction-pop .icon { font-size: 28px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5)); }
+  .reaction-pop .text { font-size: 13px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.8); white-space: nowrap; margin-top: 2px; }
+  @media (max-width: 600px) {
+    #howto { left: 10px; right: 10px; top: 10px; font-size: 12px; padding: 12px 16px; }
+    #score { top: 10px; right: 10px; } #score .value { font-size: 22px; }
+    #level { bottom: 10px; left: 10px; } #level .value { font-size: 18px; }
+    #next { bottom: 10px; right: 10px; } #next .letters { font-size: 16px; }
+    #next .letters span { width: 22px; }
+    #start { width: 90%; height: auto; padding: 20px; }
+    #start h1 { font-size: 32px; }
+    #gameover { width: 90%; }
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Block Dodger: move the paddle left and right to dodge falling blocks and catch coins"></canvas>
+<canvas id="game" aria-label="Letter Alchemy: place falling elemental letters to form words and trigger reactions"></canvas>
 <p id="status" role="status" aria-live="polite"></p>
+<div id="ui">
+  <div id="howto" class="panel">
+    <h2>How to Play</h2>
+    <div class="rule">Letters fall with elements: <span style="color:#ff4444">●</span> Fire, <span style="color:#4488ff">●</span> Water, <span style="color:#44ff88">●</span> Earth, <span style="color:#aaaaff">●</span> Air</div>
+    <div class="rule">← → Move, ↓ Drop, ↑ Rotate element</div>
+    <div class="rule">Form words horizontally (3+ letters) to transmute them</div>
+    <div class="rule">Element combos trigger reactions: Fire+Water=Steam, Earth+Air=Dust, Fire+Earth=Lava, Water+Air=Mist</div>
+    <div class="rule">Reactions clear letters, score bonus, and advance your level</div>
+    <div class="rule">Game ends when letters reach the top</div>
+  </div>
+  <div id="score" class="panel"><div class="label">Score</div><div class="value" id="scoreVal">0</div></div>
+  <div id="level" class="panel"><div class="label">Level</div><div class="value" id="levelVal">1</div></div>
+  <div id="next" class="panel"><div class="label">Next</div><div class="letters" id="nextLetters"></div></div>
+  <div id="start" class="panel visible"><h1>Letter Alchemy</h1><p class="subtitle">Transmute words, unleash reactions</p><button id="startBtn">Begin</button></div>
+  <div id="gameover" class="panel"><h2>Transmutation Failed</h2><div class="final-score">Final Score: <span id="finalScore">0</span></div><div class="best">Best: <span id="bestScore">0</span></div><button id="retryBtn">Try Again</button></div>
+  <div id="reactions"></div>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

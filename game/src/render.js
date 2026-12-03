@@ -1,19 +1,18 @@
+// Letter Alchemy - Renderer
 // Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
+// is scaled to fit the window and centred. Grid, falling pieces, reactions, HUD, panels.
+// Text that holds a number is rebuilt only when the number changes.
+
+import { FIELD, PALETTE, FONT, MONO_FONT, ELEMENTS } from './config.js';
+import { EVENT_WORD, EVENT_REACTION, EVENT_LEVEL_UP, EVENT_OVER } from './world.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
+const GRID_OFFSET_X = (FIELD.width - FIELD.gridCols * FIELD.cellSize) / 2;
+const GRID_OFFSET_Y = (FIELD.height - FIELD.gridRows * FIELD.cellSize) / 2;
 
 function cachedLabel(prefix) {
   let value = -1;
@@ -27,13 +26,40 @@ function cachedLabel(prefix) {
   };
 }
 
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
 export function createRenderer(canvas) {
   const context = canvas.getContext('2d');
   const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
+  const scoreLabel = cachedLabel('');
+  const levelLabel = cachedLabel('LEVEL ');
+  const fonts = new Map();
+
+  function getFont(size, mono = false) {
+    const key = `${size}:${mono}`;
+    if (!fonts.has(key)) fonts.set(key, `${size}px ${mono ? MONO_FONT : FONT}`);
+    return fonts.get(key);
+  }
+
+  function text(value, x, y, size, color, align = 'left', baseline = 'alphabetic', mono = false) {
+    context.font = getFont(size, mono);
+    context.fillStyle = color;
+    context.textAlign = align;
+    context.textBaseline = baseline;
+    context.fillText(value, x, y);
+  }
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -46,93 +72,198 @@ export function createRenderer(canvas) {
     view.y = (height - FIELD.height * view.scale) / 2;
   }
 
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
-  }
+  function drawGrid(state) {
+    const { grid } = state;
+    const cols = FIELD.gridCols;
+    const rows = FIELD.gridRows;
+    const cell = FIELD.cellSize;
 
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
+    // Grid background
+    context.fillStyle = PALETTE.gridBg;
+    roundRect(context, GRID_OFFSET_X - 4, GRID_OFFSET_Y - 4, cols * cell + 8, rows * cell + 8, 8);
+    context.fill();
 
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
+    // Grid lines
+    context.strokeStyle = PALETTE.gridLine;
+    context.lineWidth = 1;
+    for (let r = 0; r <= rows; r++) {
+      const y = GRID_OFFSET_Y + r * cell;
+      context.beginPath();
+      context.moveTo(GRID_OFFSET_X, y);
+      context.lineTo(GRID_OFFSET_X + cols * cell, y);
+      context.stroke();
+    }
+    for (let c = 0; c <= cols; c++) {
+      const x = GRID_OFFSET_X + c * cell;
+      context.beginPath();
+      context.moveTo(x, GRID_OFFSET_Y);
+      context.lineTo(x, GRID_OFFSET_Y + rows * cell);
+      context.stroke();
+    }
+
+    // Placed letters
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cellData = grid[r * cols + c];
+        if (!cellData) continue;
+        const x = GRID_OFFSET_X + c * cell + 2;
+        const y = GRID_OFFSET_Y + r * cell + 2;
+        const w = cell - 4;
+        const h = cell - 4;
+
+        const elem = ELEMENTS[Object.keys(ELEMENTS)[cellData.element]];
+        // Cell background with element color
+        context.fillStyle = elem.bg;
+        roundRect(context, x, y, w, h, 6);
         context.fill();
-      } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
+
+        // Glow effect for element
+        context.shadowColor = elem.glow;
+        context.shadowBlur = 8;
+        context.fillStyle = elem.text;
+        context.font = getFont(24, true);
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        context.fillText(cellData.letter, x + w / 2, y + h / 2);
+        context.shadowBlur = 0;
       }
     }
+  }
 
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
+  function drawFallingPiece(state) {
+    const piece = state.currentPiece;
+    if (!piece || piece.landed) return;
+
+    const x = GRID_OFFSET_X + piece.x * FIELD.cellSize + 2;
+    const y = GRID_OFFSET_Y + piece.y * FIELD.cellSize + 2;
+    const w = FIELD.cellSize - 4;
+    const h = FIELD.cellSize - 4;
+
+    // Piece position (interpolated)
+    const interpX = GRID_OFFSET_X + piece.targetX * FIELD.cellSize + 2;
+    const interpY = GRID_OFFSET_Y + piece.y * FIELD.cellSize + 2;
+
+    const elem = ELEMENTS[Object.keys(ELEMENTS)[piece.element]];
+
+    // Falling piece with glow
+    context.shadowColor = elem.glow;
+    context.shadowBlur = 12;
+    context.fillStyle = elem.bg;
+    roundRect(context, interpX, y, w, h, 6);
+    context.fill();
+    context.shadowBlur = 0;
+
+    context.fillStyle = elem.text;
+    context.font = getFont(26, true);
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(piece.letter, interpX + w / 2, y + h / 2);
+
+    // Element symbol below
+    context.font = getFont(14);
+    context.fillText(elem.symbol, interpX + w / 2, y + h + 16);
+  }
+
+  function drawNextPiece(state) {
+    if (!state.nextPiece) return;
+    const piece = state.nextPiece;
+
+    const container = document.getElementById('nextLetters');
+    if (!container) return;
+
+    const elem = ELEMENTS[Object.keys(ELEMENTS)[piece.element]];
+    const span = document.createElement('span');
+    span.style.background = elem.bg;
+    span.style.color = elem.text;
+    span.textContent = piece.letter;
+    container.innerHTML = '';
+    container.appendChild(span);
+  }
+
+  function drawReactions(state) {
+    const container = document.getElementById('reactions');
+    if (!container || !state.lastReactions || state.lastReactions.length === 0) return;
+
+    container.innerHTML = '';
+    for (const reaction of state.lastReactions) {
+      const div = document.createElement('div');
+      div.className = 'reaction-pop';
+      div.innerHTML = `<div class="icon">${reaction.reaction.icon}</div><div class="text">${reaction.reaction.name} +${reaction.bonus}</div>`;
+      container.appendChild(div);
     }
+    // Clear after animation
+    setTimeout(() => {
+      if (state.lastReactions) state.lastReactions = [];
+    }, 1200);
   }
 
   function drawHud(state) {
     context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
-    }
+    text(scoreLabel(state.score), 24, 20, 32, PALETTE.gold, 'left');
+    text(levelLabel(state.level), FIELD.width / 2, 20, 24, '#88ccff', 'center');
   }
 
   function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
+    const panelW = 460;
+    const lineH = 36;
+    const padding = 32;
+    const height = padding * 2 + lines.length * lineH + 60;
+    const x = (FIELD.width - panelW) / 2;
     const y = (FIELD.height - height) / 2;
+
     context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
+    context.strokeStyle = PALETTE.panelBorder;
+    context.lineWidth = 2;
+    roundRect(context, x, y, panelW, height, 16);
+    context.fill();
+    context.stroke();
+
     context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
+    text(title, FIELD.width / 2, y + 60, 36, PALETTE.gold, 'center');
+    for (let i = 0; i < lines.length; i++) {
+      text(lines[i], FIELD.width / 2, y + padding + i * lineH, 18, PALETTE.muted, 'center');
     }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
+    text(prompt, FIELD.width / 2, y + height - 40, 20, PALETTE.goldGlow, 'center');
   }
 
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
+  const TITLE_LINES = ['Form words from falling elemental letters', 'Trigger alchemical reactions for big bonuses!'];
+  const PAUSED_LINES = ['The letters pause in the aether...'];
+  const OVER_LINES = ['The transmutation collapsed', ''];
 
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
   function draw(state, screen, best) {
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
+
     context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
+
+    // Screen shake
+    if (state.shake > 0) {
+      const shakeX = (Math.random() - 0.5) * state.shake * 20;
+      const shakeY = (Math.random() - 0.5) * state.shake * 20;
+      context.translate(shakeX, shakeY);
+    }
+
+    drawGrid(state);
+    drawFallingPiece(state);
+    drawHud(state);
+
     if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
+      drawPanel('Letter Alchemy', TITLE_LINES, 'Press Space or click to begin');
       return;
     }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
+    if (screen === SCREEN_PAUSED) {
+      drawPanel('Paused', PAUSED_LINES, 'Press Space to resume');
+      return;
     }
+    if (screen === SCREEN_OVER) {
+      OVER_LINES[1] = `Final Score: ${state.score}  |  Best: ${best}`;
+      drawPanel('Transmutation Failed', OVER_LINES, 'Press Space to try again');
+      return;
+    }
+
+    // Draw reactions overlay
+    drawReactions(state);
   }
 
   resize();

@@ -1,13 +1,14 @@
+// Letter Alchemy - Main Entry Point
 // Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
+// (several in a slow frame, none in a fast one), and the renderer paints what is there.
+// The game moves between four screens: title, play, paused and game over.
 // ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
 // instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
+
+import { STEP } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { createWorld, EVENT_WORD, EVENT_REACTION, EVENT_LEVEL_UP, EVENT_OVER } from './world.js';
+import { ACTION_CONFIRM, ACTION_ROTATE, ACTION_DROP, createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -24,22 +25,6 @@ const status = document.getElementById('status');
 const world = createWorld(createRandom(seed));
 const renderer = createRenderer(canvas);
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
 function runShot(name) {
   const scene = stageShot(name, world);
   let painted = 0;
@@ -55,11 +40,11 @@ function runShot(name) {
 function runGame() {
   const input = createInput(canvas);
   let screen = SCREEN_TITLE;
-  let best = readBest();
+  let best = world.state.getBest();
   let accumulator = 0;
   let last = performance.now();
 
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
+  // Screen readers (and anyone watching the page's text) hear the screen changes and each event.
   function announce(message) {
     status.textContent = message;
   }
@@ -68,38 +53,44 @@ function runGame() {
     world.reset();
     accumulator = 0;
     screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
+    best = world.state.getBest();
+    announce('Transmutation begins. Form words to unleash reactions!');
   }
 
   function endGame() {
     screen = SCREEN_OVER;
     if (world.state.score > best) {
       best = world.state.score;
-      saveBest(best);
+      world.state.saveBest(best);
     }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
+    announce(`Transmutation failed. Score ${world.state.score}. Best ${best}.`);
   }
 
   function handleActions() {
     const actions = input.takeActions();
     if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
+    else if (actions & (ACTION_ROTATE | ACTION_DROP) && screen === SCREEN_PAUSED) {
       screen = SCREEN_PLAY;
-      announce('Playing.');
+      announce('Transmutation continues.');
     }
   }
 
-  function step() {
+  function step(dir, rotate, drop) {
     if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
+      world.step(STEP, 0, false, true);
       return;
     }
-    const events = world.step(STEP, input.direction(), false);
+    const events = world.step(STEP, dir, rotate, drop);
     if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
+    else if (events & EVENT_WORD) {
+      if (events & EVENT_REACTION) {
+        announce(`Reaction! ${world.state.lastReactions.map(r => r.reaction.name).join(', ')}!`);
+      } else {
+        announce(`Word formed: ${world.state.lastWords.join(', ')}`);
+      }
+    } else if (events & EVENT_LEVEL_UP) {
+      announce(`Level ${world.state.level} reached! Transmutation accelerates.`);
+    }
   }
 
   function frame(now) {
@@ -109,7 +100,11 @@ function runGame() {
     handleActions();
     if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
       while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
+        const actions = input.takeActions();
+        const dir = input.direction();
+        const rotate = !!(actions & ACTION_ROTATE);
+        const drop = !!(actions & ACTION_DROP);
+        step(dir, rotate, drop);
         accumulator -= STEP;
       }
     } else {
@@ -118,15 +113,15 @@ function runGame() {
     renderer.draw(world.state, screen, best);
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
+  // Leaving the tab pauses a running game
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
-      announce('Paused.');
+      announce('Paused. The aether stills.');
     }
   });
 
-  announce('Block Dodger. Press Space or click to start.');
+  announce('Letter Alchemy. Press Space or click to begin transmutation.');
   requestAnimationFrame(frame);
 }
 
